@@ -1,0 +1,27 @@
+[bar]
+height = 38
+position = "top"
+font_size = 12
+font_family = "Segoe UI"
+padding = 8
+hide_on_fullscreen = true
+render_mode = "software"
+
+[theme]
+background = "#00000000"
+foreground = "#bfbfbf"
+accent = "#bfbfbf"
+separator = "#2e2e33"
+widget_bg = "#f2141416"
+widget_radius = 10
+
+[widgets]
+left = ["clock", "weather"]
+center = ["cpu", "gpu", "ram"]
+right = ["disk", "network", "volume"]
+
+[weather]
+city = "Sleman, YK"
+lat = -7.6985
+lon = 110.3689
+refresh_mins = 15
