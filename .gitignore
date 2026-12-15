@@ -1,3 +1,4 @@
 /target
 /rustbar.exe
 *.pdb
+/rustbar_tap.dll

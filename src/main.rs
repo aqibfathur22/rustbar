@@ -3,17 +3,24 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio;
+mod backdrop;
 mod calendar;
 mod config;
 mod downloads;
 mod eq;
 mod gfx;
+mod holidays;
 mod metrics;
 mod notes;
 mod popup;
 mod renderer;
+mod taskbar;
 mod temp;
 mod weather;
+
+/// Wire format shared with rustbar_tap.dll (the tap/ crate).
+#[path = "../tap/src/proto.rs"]
+mod tap_proto;
 
 use std::sync::{
     atomic::{AtomicU32, Ordering},
@@ -27,8 +34,8 @@ use windows::{
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS},
             Gdi::{
-                EnumDisplayMonitors, GetMonitorInfoW, MonitorFromWindow, ValidateRect, HBRUSH,
-                HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+                EnumDisplayMonitors, GetMonitorInfoW, MonitorFromRect, MonitorFromWindow,
+                ValidateRect, HBRUSH, HDC, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST,
             },
         },
         System::{
@@ -51,10 +58,15 @@ use config::BarConfig;
 use metrics::Metrics;
 
 const TIMER_REFRESH: usize = 1001; // 1 s — metrics + fullscreen + layered redraw
+/// Fast one-shot follow-up while the taskbar TAP is being loaded into explorer.exe.
+const TIMER_TASKBAR: usize = 1004;
+const TASKBAR_POLL_MS: u32 = 150;
 const WM_APP_CLOCK_TICK: u32 = WM_APP + 3;
 const CLASS_NAME: PCWSTR = w!("RustBarClass");
 
 static APBAR_CB_MSG: AtomicU32 = AtomicU32::new(0);
+/// Broadcast by explorer.exe when it (re)creates the taskbar, e.g. after a restart.
+static TASKBAR_CREATED_MSG: AtomicU32 = AtomicU32::new(0);
 
 struct BarWin {
     hwnd: HWND,
@@ -66,6 +78,8 @@ struct BarWin {
     hidden: bool,
     fs_streak: u8,
     last: Option<RECT>,
+    /// Look currently applied with `apply_to_bar` (None = not applied yet / must be re-applied).
+    appearance: Option<backdrop::Look>,
 }
 
 struct AppGlobal {
@@ -73,6 +87,8 @@ struct AppGlobal {
     metrics: Arc<Mutex<Metrics>>,
     weather: weather::Weather,
     downloads: downloads::Downloads,
+    backdrop: backdrop::Backdrop,
+    taskbar: taskbar::TaskbarCtl,
     bars: Vec<BarWin>,
     clock_watcher: Option<metrics::ClockWatcher>,
     cal_popup: Option<HWND>,
@@ -86,8 +102,13 @@ struct AppGlobal {
 }
 
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    // Helper process that loads rustbar_tap.dll into explorer.exe (see taskbar.rs).
+    if args.get(1).map(String::as_str) == Some(taskbar::INJECT_ARG) {
+        std::process::exit(taskbar::run_inject(&args[2..]));
+    }
     let cfg = config::load();
-    if std::env::args().any(|a| a == "--audit-temp") {
+    if args.iter().any(|a| a == "--audit-temp") {
         let report = temp::run_audit_report(&cfg.cpu);
         print!("{report}");
         let out_path = std::env::current_exe()
@@ -96,6 +117,36 @@ fn main() -> Result<()> {
             .unwrap_or_else(|| std::path::PathBuf::from("rustbar-temp-audit.txt"));
         if std::fs::write(&out_path, &report).is_err() {
             let _ = std::fs::write("rustbar-temp-audit.txt", &report);
+        }
+        return Ok(());
+    }
+    if args.iter().any(|a| a == "--audit-taskbar") {
+        let report = unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let ctl = taskbar::TaskbarCtl::new(&cfg.taskbar);
+            let mut targets: Vec<(String, HMONITOR)> = ctl
+                .taskbars()
+                .iter()
+                .map(|t| (format!("taskbar {:#x}", t.hwnd.0 as usize), t.monitor))
+                .collect();
+            if cfg.taskbar.apply_to_bar {
+                for (i, r) in enumerate_monitors().iter().enumerate() {
+                    targets.push((format!("bar {i}"), MonitorFromRect(r, MONITOR_DEFAULTTONEAREST)));
+                }
+            }
+            let mut r = String::from("rustbar taskbar audit\n=====================\n");
+            r.push_str(&ctl.audit());
+            r.push_str(&backdrop::run_audit_report(&cfg.taskbar, &targets));
+            CoUninitialize();
+            r
+        };
+        print!("{report}");
+        let out_path = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("rustbar-taskbar-audit.txt")))
+            .unwrap_or_else(|| std::path::PathBuf::from("rustbar-taskbar-audit.txt"));
+        if std::fs::write(&out_path, &report).is_err() {
+            let _ = std::fs::write("rustbar-taskbar-audit.txt", &report);
         }
         return Ok(());
     }
@@ -110,6 +161,7 @@ fn main() -> Result<()> {
         let hinstance: HINSTANCE = GetModuleHandleW(None)?.into();
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         APBAR_CB_MSG.store(RegisterWindowMessageW(w!("RustBarAppBar")), Ordering::Relaxed);
+        TASKBAR_CREATED_MSG.store(RegisterWindowMessageW(w!("TaskbarCreated")), Ordering::Relaxed);
 
         let wc = WNDCLASSEXW {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -166,6 +218,13 @@ fn main() -> Result<()> {
                 bottom: y + bar_h,
             };
             SHAppBarMessage(ABM_NEW, &mut appbar);
+            // Let the broadcast through even if rustbar runs elevated (UIPI).
+            let _ = ChangeWindowMessageFilterEx(
+                hwnd,
+                TASKBAR_CREATED_MSG.load(Ordering::Relaxed),
+                MSGFLT_ALLOW,
+                None,
+            );
 
             let rend = renderer::Renderer::new(hwnd, w as u32, bar_h as u32)?;
             let mut bw = BarWin {
@@ -178,6 +237,7 @@ fn main() -> Result<()> {
                 hidden: false,
                 fs_streak: 0,
                 last: None,
+                appearance: None,
             };
             refit_bar(&mut bw, &cfg);
             bars.push(bw);
@@ -189,16 +249,23 @@ fn main() -> Result<()> {
         } else {
             weather::Weather::disabled()
         };
+        if cfg.has_widget("clock") {
+            holidays::start(cfg.calendar.clone());
+        }
         let dl_svc = if cfg.has_widget("downloads") {
             downloads::Downloads::start(cfg.downloads.clone())
         } else {
             downloads::Downloads::disabled(cfg.downloads.clone())
         };
+        let backdrop_svc = backdrop::Backdrop::new(&cfg.taskbar);
+        let taskbar_ctl = taskbar::TaskbarCtl::new(&cfg.taskbar);
         let global = Box::into_raw(Box::new(AppGlobal {
             cfg,
             metrics,
             weather: weather_svc,
             downloads: dl_svc,
+            backdrop: backdrop_svc,
+            taskbar: taskbar_ctl,
             bars,
             clock_watcher: None,
             cal_popup: None,
@@ -231,6 +298,11 @@ fn main() -> Result<()> {
             SetWindowLongPtrW(b.hwnd, GWLP_USERDATA, global as isize);
             let _ = ShowWindow(b.hwnd, SW_SHOWNOACTIVATE);
         }
+        if !timer_hwnd.0.is_null() {
+            (&mut *global).backdrop.install_hooks(timer_hwnd);
+        }
+        tick_taskbar(&mut *global);
+        refresh_looks(&mut *global);
         redraw_bars(&mut *global);
 
         SetTimer(Some(timer_hwnd), TIMER_REFRESH, 1000, None);
@@ -242,7 +314,9 @@ fn main() -> Result<()> {
         }
 
         {
-            let g = Box::from_raw(global);
+            let mut g = Box::from_raw(global);
+            // Give the Windows taskbar its default look back.
+            g.taskbar.shutdown();
             for mut b in g.bars {
                 if b.registered {
                     SHAppBarMessage(ABM_REMOVE, &mut b.appbar);
@@ -640,8 +714,115 @@ fn redraw_bars(g: &mut AppGlobal) {
     }
 }
 
+/// Re-evaluate the TranslucentTB-style state per monitor and hand each taskbar (and, with
+/// `apply_to_bar`, each bar) the look for it; only changes are applied.
+fn refresh_looks(g: &mut AppGlobal) {
+    if !g.backdrop.active() {
+        return;
+    }
+    let mut hmons: Vec<HMONITOR> = Vec::new();
+    if g.taskbar.enabled() {
+        for t in g.taskbar.taskbars() {
+            if !hmons.contains(&t.monitor) {
+                hmons.push(t.monitor);
+            }
+        }
+    }
+    let apply_bars = g.cfg.taskbar.apply_to_bar;
+    let bar_mons: Vec<HMONITOR> = if apply_bars {
+        g.bars
+            .iter()
+            .map(|b| unsafe { MonitorFromRect(&b.mon, MONITOR_DEFAULTTONEAREST) })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for m in &bar_mons {
+        if !hmons.contains(m) {
+            hmons.push(*m);
+        }
+    }
+    if hmons.is_empty() {
+        return;
+    }
+    let looks = g.backdrop.evaluate(&hmons);
+    let look_for = |m: HMONITOR| {
+        hmons
+            .iter()
+            .position(|x| *x == m)
+            .map(|i| looks[i])
+            .unwrap_or(backdrop::Look::NORMAL)
+    };
+    g.taskbar.apply(&look_for);
+    if !apply_bars {
+        return;
+    }
+    let mut changed = false;
+    for (b, m) in g.bars.iter_mut().zip(&bar_mons) {
+        let look = look_for(*m);
+        if b.appearance != Some(look) {
+            backdrop::apply(b.hwnd, &look);
+            b.renderer.set_background(look.fill());
+            b.appearance = Some(look);
+            changed = true;
+        }
+    }
+    if changed {
+        redraw_bars(g);
+        // Second frame once DWM has taken the new accent (see backdrop::TIMER_BACKDROP_SETTLE).
+        let _ = unsafe {
+            SetTimer(
+                Some(g.bars[0].hwnd),
+                backdrop::TIMER_BACKDROP_SETTLE,
+                backdrop::SETTLE_MS,
+                None,
+            )
+        };
+    }
+}
+
+/// Taskbar housekeeping; polls quickly while the TAP is being loaded into explorer.exe.
+fn tick_taskbar(g: &mut AppGlobal) {
+    g.taskbar.tick();
+    if g.taskbar.connecting() {
+        if let Some(b) = g.bars.first() {
+            let _ = unsafe { SetTimer(Some(b.hwnd), TIMER_TASKBAR, TASKBAR_POLL_MS, None) };
+        }
+    }
+}
+
+/// explorer.exe restarted: it forgot our app bars and lost the TAP.
+unsafe fn on_taskbar_created(g: &mut AppGlobal) {
+    let cfg = g.cfg.clone();
+    for b in &mut g.bars {
+        if b.registered {
+            unsafe { SHAppBarMessage(ABM_NEW, &mut b.appbar) };
+        }
+        b.last = None;
+        if !b.hidden {
+            unsafe { refit_bar(b, &cfg) };
+        }
+    }
+    g.taskbar.explorer_restarted();
+    tick_taskbar(g);
+    refresh_looks(g);
+    redraw_bars(g);
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let gptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut AppGlobal;
+
+    let taskbar_created = TASKBAR_CREATED_MSG.load(Ordering::Relaxed);
+    if taskbar_created != 0 && msg == taskbar_created {
+        if !gptr.is_null() {
+            let g = unsafe { &mut *gptr };
+            // Every bar gets the broadcast; handle it once.
+            if g.bars.first().map(|b| b.hwnd) == Some(hwnd) {
+                unsafe { on_taskbar_created(g) };
+            }
+        }
+        return LRESULT(0);
+    }
 
     if !gptr.is_null() && msg == APBAR_CB_MSG.load(Ordering::Relaxed) {
         if wp.0 as u32 == ABN_POSCHANGED {
@@ -674,10 +855,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         b.mon = *r;
                     }
                     b.last = None;
+                    b.appearance = None;
                     unsafe { refit_bar(b, &cfg) };
                     let w = (b.mon.right - b.mon.left).max(1) as u32;
                     b.renderer.resize(w, bar_h);
                 }
+                tick_taskbar(g);
+                refresh_looks(g);
                 redraw_bars(g);
             }
             LRESULT(0)
@@ -722,11 +906,25 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             if !gptr.is_null() {
                 let g = unsafe { &mut *gptr };
-                if wp.0 == TIMER_REFRESH {
+                if wp.0 == backdrop::TIMER_BACKDROP {
+                    let _ = unsafe { KillTimer(Some(hwnd), backdrop::TIMER_BACKDROP) };
+                    backdrop::timer_fired();
+                    refresh_looks(g);
+                } else if wp.0 == TIMER_TASKBAR {
+                    let _ = unsafe { KillTimer(Some(hwnd), TIMER_TASKBAR) };
+                    tick_taskbar(g);
+                    refresh_looks(g);
+                } else if wp.0 == backdrop::TIMER_BACKDROP_SETTLE {
+                    let _ = unsafe { KillTimer(Some(hwnd), backdrop::TIMER_BACKDROP_SETTLE) };
+                    redraw_bars(g);
+                } else if wp.0 == TIMER_REFRESH {
                     {
                         let arc = g.metrics.clone();
                         arc.lock().unwrap().refresh(&g.cfg);
                     }
+                    // TAP upkeep (explorer restarts, TranslucentTB) + safety net for missed WinEvents.
+                    tick_taskbar(g);
+                    refresh_looks(g);
                     if g.cfg.has_widget("notepad") {
                         let mt = notes::mtime();
                         if mt != g.notes_mtime {

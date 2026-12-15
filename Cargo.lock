@@ -58,6 +58,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustbar_tap"
+version = "0.1.0"
+dependencies = [
+ "windows",
+ "windows-collections",
+ "windows-core",
+ "windows-numerics",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.229"
 source = "registry+https://github.com/rust-lang/crates.io-index"

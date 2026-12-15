@@ -403,7 +403,7 @@ impl CalGfx {
                 draw_txt(
                     &self.rt,
                     &self.line,
-                    &format!("Public holiday today: {name}"),
+                    &format!("Holiday today: {}", truncate_chars(&name, 34)),
                     pad,
                     hy,
                     w - pad,
@@ -426,7 +426,7 @@ impl CalGfx {
                 draw_txt(
                     &self.rt,
                     &self.line,
-                    name,
+                    &truncate_chars(&name, 46),
                     pad + 8.0,
                     hy + 17.0,
                     w - pad,

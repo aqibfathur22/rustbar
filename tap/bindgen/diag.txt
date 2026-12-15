@@ -1,0 +1,12 @@
+Windows.Win32.UI.Xaml.Diagnostics.IXamlDiagnostics
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeService
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeService2
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeService3
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeServiceCallback
+Windows.Win32.UI.Xaml.Diagnostics.IVisualTreeServiceCallback2
+Windows.Win32.UI.Xaml.Diagnostics.VisualElement
+Windows.Win32.UI.Xaml.Diagnostics.ParentChildRelation
+Windows.Win32.UI.Xaml.Diagnostics.VisualMutationType
+Windows.Win32.UI.Xaml.Diagnostics.VisualElementState
+Windows.Win32.UI.Xaml.Diagnostics.SourceInfo
+Windows.Win32.System.WinRT.Xaml.IDesktopWindowXamlSourceNative

@@ -1,5 +1,7 @@
 // calendar.rs — date math + calendar formatting and holidays (English)
 // No date crate: days-from-civil (Hinnant) is all we need.
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::RwLock;
 
 pub const MONTHS: [&str; 12] = [
     "January", "February", "March", "April", "May", "June",
@@ -66,7 +68,7 @@ pub fn fmt_full(y: i32, m: u32, d: u32) -> String {
     format!("{}, {} {}, {}", DAYS_FULL[wd], MONTHS[(m - 1) as usize], d, y)
 }
 
-/// National holidays 2026
+/// Built-in fallback: Indonesian national holidays 2026 (used when the online feed is unavailable)
 pub const HOLIDAYS_2026: [(u32, u32, &str); 14] = [
     (1, 1, "New Year's Day 2026"),
     (1, 16, "Isra and Mi'raj"),
@@ -84,7 +86,35 @@ pub const HOLIDAYS_2026: [(u32, u32, &str); 14] = [
     (12, 25, "Christmas Day"),
 ];
 
-pub fn holiday(y: i32, m: u32, d: u32) -> Option<&'static str> {
+/// Online holiday feed (see holidays.rs). Years present in the feed are served from it;
+/// other years fall back to the built-in table.
+struct RemoteHolidays {
+    days: BTreeMap<i64, String>,
+    years: BTreeSet<i32>,
+}
+
+static REMOTE: RwLock<RemoteHolidays> = RwLock::new(RemoteHolidays {
+    days: BTreeMap::new(),
+    years: BTreeSet::new(),
+});
+
+pub fn set_remote_holidays(days: BTreeMap<i64, String>) {
+    let years = days.keys().map(|&z| civil_from_days(z).0).collect();
+    if let Ok(mut r) = REMOTE.write() {
+        *r = RemoteHolidays { days, years };
+    }
+}
+
+pub fn holiday(y: i32, m: u32, d: u32) -> Option<String> {
+    if let Ok(r) = REMOTE.read() {
+        if r.years.contains(&y) {
+            return r.days.get(&days_from_civil(y, m, d)).cloned();
+        }
+    }
+    builtin_holiday(y, m, d).map(str::to_string)
+}
+
+fn builtin_holiday(y: i32, m: u32, d: u32) -> Option<&'static str> {
     if y == 2026 {
         if let Some((_, _, name)) = HOLIDAYS_2026
             .iter()
@@ -105,7 +135,7 @@ pub fn holiday(y: i32, m: u32, d: u32) -> Option<&'static str> {
 }
 
 /// next holiday strictly after `from_days`
-pub fn next_holiday(from_days: i64) -> Option<(i32, u32, u32, i64, &'static str)> {
+pub fn next_holiday(from_days: i64) -> Option<(i32, u32, u32, i64, String)> {
     for k in 1..=400i64 {
         let z = from_days + k;
         let (y, m, d) = civil_from_days(z);

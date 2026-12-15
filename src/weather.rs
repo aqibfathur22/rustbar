@@ -303,7 +303,7 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn http_get(host: &str, port: u16, path: &str, https: bool) -> Option<String> {
+pub(crate) fn http_get(host: &str, port: u16, path: &str, https: bool) -> Option<String> {
     unsafe {
         let session = HttpHandle(WinHttpOpen(
             w!("RustBar/1.0"),

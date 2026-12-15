@@ -88,6 +88,8 @@ pub struct Renderer {
     width_cache: [HashMap<String, f32>; 2],
     width: u32,
     height: u32,
+    /// Strip background chosen by the backdrop state (None = theme background).
+    bg_override: Option<D2D1_COLOR_F>,
 }
 
 impl Palette {
@@ -174,8 +176,17 @@ impl Renderer {
                 width_cache: [HashMap::new(), HashMap::new()],
                 width: w,
                 height: h,
+                bg_override: None,
             })
         }
+    }
+
+    /// Paint the strip behind the containers with a straight-alpha 0xAARRGGBB color (None = theme).
+    pub fn set_background(&mut self, argb: Option<u32>) {
+        self.bg_override = argb.map(|v| {
+            let ch = |shift: u32| ((v >> shift) & 0xFF) as f32 / 255.0;
+            c4(ch(16), ch(8), ch(0), ch(24))
+        });
     }
 
     fn free_dib(&mut self) {
@@ -367,7 +378,8 @@ impl Renderer {
         unsafe {
             self.rt.BindDC(self.mem_dc, &bind_rc)?;
             self.rt.BeginDraw();
-            self.rt.Clear(Some(&col_hex(&cfg.theme.background)));
+            let bg = self.bg_override.unwrap_or_else(|| col_hex(&cfg.theme.background));
+            self.rt.Clear(Some(&bg));
 
             let base_rt: &ID2D1RenderTarget = &self.rt;
 

@@ -1,0 +1,10 @@
+windows,skip-root,Windows.Foundation
+windows,skip-root,Windows.UI.Composition
+windows,skip-root,Windows.UI.Core
+windows,skip-root,Windows.UI.Color
+windows,skip-root,Windows.System
+windows,skip-root,Windows.Graphics
+windows,skip-root,Windows.Win32.Foundation
+windows,skip-root,Windows.Win32.System.Com
+windows,skip-root,Windows.Win32.System.Variant
+windows,skip-root,Windows.Win32.System.Ole

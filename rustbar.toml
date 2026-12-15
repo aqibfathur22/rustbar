@@ -25,3 +25,14 @@ city = "Sleman, YK"
 lat = -7.6985
 lon = 110.3689
 refresh_mins = 15
+
+# Windows 11 taskbar look, TranslucentTB-style (no TranslucentTB needed).
+# rustbar_tap.dll must sit next to rustbar.exe. While TranslucentTB.exe runs, rustbar stands aside.
+# accent: "normal" | "clear" | "opaque" | "blur" | "acrylic"   color: "#AARRGGBB"
+[taskbar]
+enabled = true
+apply_to_bar = false
+desktop          = { accent = "clear", color = "#00000000", show_line = false }
+visible_window   = { accent = "blur",  color = "#00000000", blur_radius = 9, show_line = false }
+maximized_window = { accent = "clear", color = "#00000000", show_line = false }
+start_opened     = { accent = "clear", color = "#00000000", show_line = false }

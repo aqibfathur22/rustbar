@@ -11,6 +11,8 @@ pub struct BarConfig {
     pub weather: WeatherConfig,
     pub downloads: DownloadsConfig,
     pub cpu: CpuConfig,
+    pub calendar: CalendarConfig,
+    pub taskbar: TaskbarConfig,
 }
 
 impl BarConfig {
@@ -27,6 +29,86 @@ pub struct DownloadsConfig {
     pub port: u16,
     pub app_path: String,
 }
+
+/// TranslucentTB-style Windows 11 taskbar (see taskbar.rs, backdrop.rs and the tap/ crate):
+/// rustbar loads rustbar_tap.dll into explorer.exe and gives the taskbar the look of the state its
+/// monitor is in (desktop / visible window / maximized window / start menu open).
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TaskbarConfig {
+    /// Restyle the Windows taskbar (needs rustbar_tap.dll next to rustbar.exe).
+    pub enabled: bool,
+    /// Also give rustbar's own bars the look of their monitor's state (DWM accent).
+    pub apply_to_bar: bool,
+    pub desktop: TaskbarState,
+    pub visible_window: TaskbarState,
+    pub maximized_window: TaskbarState,
+    pub start_opened: TaskbarState,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TaskbarState {
+    /// false = skip this state (falls through to the next one; `desktop` is always used).
+    pub enabled: bool,
+    /// "normal" | "clear" | "opaque" | "blur" | "acrylic" (same names as TranslucentTB)
+    pub accent: String,
+    /// Tint "#AARRGGBB" (rustbar format; TranslucentTB's own file uses "#RRGGBBAA")
+    pub color: String,
+    /// Blur strength for accent = "blur" (TranslucentTB's blur_radius)
+    pub blur_radius: f32,
+    /// Keep the thin line along the taskbar's edge
+    pub show_line: bool,
+}
+
+impl Default for TaskbarState {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            accent: "normal".into(),
+            color: "#00000000".into(),
+            blur_radius: 9.0,
+            show_line: true,
+        }
+    }
+}
+
+impl TaskbarState {
+    fn with(accent: &str, enabled: bool) -> Self {
+        Self {
+            enabled,
+            accent: accent.into(),
+            ..Self::default()
+        }
+    }
+}
+
+impl Default for TaskbarConfig {
+    fn default() -> Self {
+        // Opt-in (it loads code into explorer.exe). Once enabled without states: clear on the
+        // desktop, blur while windows are open — TranslucentTB's best-known look.
+        Self {
+            enabled: false,
+            apply_to_bar: false,
+            desktop: TaskbarState::with("clear", true),
+            visible_window: TaskbarState::with("blur", true),
+            maximized_window: TaskbarState::with("normal", false),
+            start_opened: TaskbarState::with("normal", false),
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct CalendarConfig {
+    /// Public iCalendar (.ics) holiday feed for the calendar popup ("" = built-in table only).
+    /// Default: Google Calendar "Holidays in Indonesia" (includes cuti bersama / joint leave days).
+    pub holidays_url: String,
+    /// How often to re-download the feed; the last copy is cached in %APPDATA%\rustbar for offline use.
+    pub holidays_refresh_hours: u64,
+}
+
+pub const DEFAULT_HOLIDAYS_URL: &str = "https://calendar.google.com/calendar/ical/en.indonesian%23holiday%40group.v.calendar.google.com/public/basic.ics";
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(default)]
@@ -125,6 +207,15 @@ impl Default for DownloadsConfig {
     }
 }
 
+impl Default for CalendarConfig {
+    fn default() -> Self {
+        Self {
+            holidays_url: DEFAULT_HOLIDAYS_URL.into(),
+            holidays_refresh_hours: 24,
+        }
+    }
+}
+
 impl Default for CpuConfig {
     fn default() -> Self {
         Self {
@@ -154,6 +245,8 @@ impl Default for BarConfig {
             weather: WeatherConfig::default(),
             downloads: DownloadsConfig::default(),
             cpu: CpuConfig::default(),
+            calendar: CalendarConfig::default(),
+            taskbar: TaskbarConfig::default(),
         }
     }
 }
@@ -223,5 +316,23 @@ mod tests {
         assert!(cfg.has_widget("gpu"));
         assert!(!cfg.has_widget("notepad"));
         assert!(!cfg.has_widget("downloads"));
+        assert_eq!(cfg.calendar.holidays_url, DEFAULT_HOLIDAYS_URL);
+        assert_eq!(cfg.calendar.holidays_refresh_hours, 24);
+        assert!(!cfg.taskbar.enabled, "taskbar styling is opt-in");
+        assert!(!cfg.taskbar.apply_to_bar);
+        assert_eq!(cfg.taskbar.desktop.accent, "clear");
+        assert_eq!(cfg.taskbar.visible_window.accent, "blur");
+        assert!(!cfg.taskbar.maximized_window.enabled && !cfg.taskbar.start_opened.enabled);
+
+        let custom: BarConfig = toml::from_str(
+            "[taskbar]\nenabled = true\nmaximized_window = { accent = \"acrylic\", color = \"#40101010\", blur_radius = 12 }\n",
+        )
+        .unwrap();
+        assert!(custom.taskbar.enabled);
+        assert_eq!(custom.taskbar.maximized_window.accent, "acrylic");
+        assert!(custom.taskbar.maximized_window.enabled, "a configured state is on by default");
+        assert_eq!(custom.taskbar.maximized_window.blur_radius, 12.0, "integers work as floats");
+        assert!(custom.taskbar.maximized_window.show_line);
+        assert_eq!(custom.taskbar.desktop.accent, "clear", "omitted states keep defaults");
     }
 }
